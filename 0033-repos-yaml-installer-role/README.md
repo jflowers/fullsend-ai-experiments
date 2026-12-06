@@ -188,9 +188,28 @@ variables. H6 must decide if `secrets: read` is necessary.
 repository settings, and its cost occurs only for `installer`/`write`
 requests, which are rare. Fix B can be an added check, not the only check.
 
+### Changes to ADR 0101 from the H1 results
+
+These changes are in draft PR
+[fullsend#10088](https://github.com/fullsend-ai/fullsend/pull/10088). The
+PR description also tells reviewers about them.
+
+| Finding | ADR section | Change | Commit |
+|---------|-------------|--------|--------|
+| 1 | Decision | New bullet "No foreign grants for `installer`". The mint must not use the repository grant (ADR 0083) or the org grant (ADR 0060) for the `installer` role. A request for another repository always fails. | `87bcf9019` |
+| 1 | Consequences | A foreign grant cannot let one repository apply a manifest to another repository. An operator still applies a multi-repository manifest. | `87bcf9019` |
+| H1a, H1b, 2 | Decision | New bullet "Bind `installer`/`write` to one workflow run". This is fix A: a policy for each role and level, with full workflow paths, an event limit and a default-branch check. An environment check (fix B) is not sufficient as the only check. It can be an added check. | `19829302e` |
+| H1a, H1b, 1 | Consequences | The mint must change before the workflow can operate. Each `installer`/`write` request costs four more GitHub API calls. | `19829302e` |
+
+Finding 3 caused no change to the ADR. H6 must decide it.
+
 ## Conclusion
 
-Not started. Each result must give one of these outcomes for ADR 0101:
+In progress. The H1 unit tests gave this outcome for ADR 0101: the ADR must
+change. The changes are in the table above. The sandbox run must confirm H1
+with real GitHub OIDC tokens. H2 to H6 are not started.
+
+Each result must give one of these outcomes for ADR 0101:
 
 - The ADR is correct as written.
 - The ADR must change. Name the section and the change.
