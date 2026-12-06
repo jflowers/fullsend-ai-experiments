@@ -136,8 +136,8 @@ What the results show:
 - **A caller cannot get into the service account's pipelines.** The
   person cannot add variables to a schedule they do not own (scenario 6).
   Taking ownership changes `user_login`, so the credential stops (scenario
-  8). The worst a Maintainer can do this way is stop the schedule, which
-  is visible.
+  8). Through the schedule, the worst a Maintainer can do is stop it,
+  which is visible. A Maintainer has other ways in (see Not covered).
 - **Before and after in one run.** In scenario 5, the injected code could
   also read an old long-lived protected variable left from the spike. The
   gated credential was not in reach.
@@ -147,6 +147,14 @@ What the results show:
 - A real forge credential. The secret here is false. In fullsend the
   adopter's GCP project would hold the role and Poller credentials in
   Secret Manager, behind the same claim checks.
+- A Maintainer or Owner who manages CI variables or CI config. A
+  project or group file type `BASH_ENV` variable reaches the service
+  account's own pipelines too, without touching its schedule. On a job
+  shell that reads it, the injected code can take that pipeline's ID
+  token, and every claim the gate checks still names the service
+  account. The gate holds against pipeline variables only. Whoever can
+  set project or group variables, or change `.gitlab-ci.yml` on `main`,
+  is inside the trust boundary.
 - The webhook trigger path. A trigger pipeline runs as the trigger token
   owner, and a holder of the token can pass variables. In relaxed mode the
   webhook path must stay off, or the gate must refuse `trigger`.
