@@ -40,7 +40,8 @@ Manager, so no custom server is needed:
   condition requires the project path, `ref == main`, `ref_protected ==
   true`, the exact `ci_config_ref_uri` of `.gitlab-ci.yml` on `main`, a
   `pipeline_source` of `schedule`, `pipeline`, or `api`, and `user_login`
-  equal to the service account.
+  equal to the service account. It also pins the immutable `project_id`
+  and `user_id`, because a login or path can be renamed and then taken.
 - A Secret Manager secret holds a **false** forge credential. Only
   identities from that pool can read it.
 - A `gate` job requests an ID token (`id_tokens`), exchanges it at Google
@@ -185,7 +186,8 @@ verify their identity before they can run pipelines.
    export JWKS_FILE=<path to the instance's /oauth/discovery/keys>  # if Google cannot reach it
    ```
 
-3. Create the GCP parts: `scripts/setup-gcp.sh`
+3. Create the GCP parts: `scripts/setup-gcp.sh`. It looks up the
+   service account's user ID and the project ID with `glab`.
 4. Render the CI files into a checkout of the project, then commit and
    push them to `main`: `scripts/render-ci.sh <checkout>`
 5. As the service account, create and run an inactive schedule on
