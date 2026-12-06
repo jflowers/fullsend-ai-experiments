@@ -24,7 +24,11 @@ gcloud iam workload-identity-pools providers create-oidc "$PROVIDER" --project "
   --attribute-condition "$COND"
 printf '%s' "FAKE-$(openssl rand -hex 12)" | gcloud secrets create "$SECRET" --project "$GCP_PROJECT" \
   --replication-policy automatic --data-file=- --labels purpose=experiment-0031
+# Bind the secret to the service account's mapped user_login, not the
+# whole pool, so a provider added to the pool later gets in only if it
+# maps the same user_login. The provider condition above stays the main
+# control.
 gcloud secrets add-iam-policy-binding "$SECRET" --project "$GCP_PROJECT" \
   --role roles/secretmanager.secretAccessor \
-  --member "principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/*" >/dev/null
+  --member "principalSet://iam.googleapis.com/projects/${GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/attribute.user_login/${SA_LOGIN}" >/dev/null
 echo "Gate condition: $COND"

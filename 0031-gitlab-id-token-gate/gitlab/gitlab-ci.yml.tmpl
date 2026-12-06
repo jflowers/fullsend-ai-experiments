@@ -2,16 +2,23 @@
 # (schedule, API, or job token trigger), on protected main, from this CI
 # config, can read the fake forge credential. Every other pipeline runs
 # the same job so the refusals can be shown.
+#
+# The gate jobs use a Bash image and run gate.sh with bash, so a file
+# type BASH_ENV variable really runs before the gate (busybox sh ignores
+# BASH_ENV). A refusal (exit 10 or 11) shows as a warning; an
+# inconclusive gate (exit 2) fails the job.
 gate:
-  image: alpine:3.20
+  image: bash:5.2
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "pipeline" || $CI_PIPELINE_SOURCE == "api")
+  allow_failure:
+    exit_codes: [10, 11]
   id_tokens:
     GATE_ID_TOKEN:
       aud: "${WIF_AUDIENCE}"
   script:
     - apk add -q --no-progress curl jq >/dev/null
-    - sh gate.sh
+    - bash gate.sh
 
 # Trigger account route: start a pipeline with this job's CI_JOB_TOKEN.
 # GitLab reports it as source=pipeline, run by the user of this job.
@@ -27,7 +34,7 @@ dispatch:
 # A manual gate job inside the service account's scheduled pipeline. A
 # person who plays it becomes the job user.
 gate-manual:
-  image: alpine:3.20
+  image: bash:5.2
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"
       when: manual
@@ -37,4 +44,4 @@ gate-manual:
       aud: "${WIF_AUDIENCE}"
   script:
     - apk add -q --no-progress curl jq >/dev/null
-    - sh gate.sh
+    - bash gate.sh
