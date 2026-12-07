@@ -32,9 +32,9 @@ maintainers accept the ADR.
 
 | ID | Statement | Result |
 |----|-----------|--------|
-| H1a | The mint can give `installer`/`write` to one workflow file only. Other allowed workflows, for example `reusable-dispatch.yml`, cannot receive it. | |
-| H1b | The mint can refuse `installer`/`write` when the run is not a push to the default branch: a pull request run, a push to another branch, or a manual run. | |
-| H1c | The mint gives `installer`/`write` only for the calling repository. A request for another repository fails. | |
+| H1a | The mint can give `installer`/`write` to one workflow file only. Other allowed workflows, for example `reusable-dispatch.yml`, cannot receive it. | Not supported by the unchanged mint. Confirmed with fix A (sandbox, real OIDC tokens). |
+| H1b | The mint can refuse `installer`/`write` when the run is not a push to the default branch: a pull request run, a push to another branch, or a manual run. | Not supported by the unchanged mint. Confirmed with fix A (sandbox, real OIDC tokens). |
+| H1c | The mint gives `installer`/`write` only for the calling repository. A request for another repository fails. | Confirmed on both mints, while no foreign grant exists (Finding 1). |
 | H2 | Under an `installer`/`write` token, `repos install` completes on a sandbox repository: variables, secrets and the scaffold commit. | |
 | H3 | When apply must change `repos.yaml`, it opens a pull request. After a person merges that pull request, the next apply makes no more changes to `repos.yaml`. | |
 | H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | |
@@ -188,6 +188,61 @@ variables. H6 must decide if `secrets: read` is necessary.
 repository settings, and its cost occurs only for `installer`/`write`
 requests, which are rare. Fix B can be an added check, not the only check.
 
+### H1: sandbox run (2026-12-07)
+
+This run used real GitHub OIDC tokens. It confirms the unit-test results.
+
+**Setup.**
+
+- A test GitHub App with the permissions in "Test infrastructure". It is
+  installed only on the target repository and the other repository.
+- A standalone mint from `89b000261` on the experiment branch. A Cloudflare
+  quick tunnel made it reachable from GitHub Actions. `PER_REPO_WIF_REPOS`
+  lists the target and the other repository. `WORKFLOW_HOST_REPOS` lists the
+  host repository. `ALLOWED_WORKFLOW_FILES` is
+  `reusable-repos-apply.yml,reusable-dispatch.yml`.
+- In the host repository: `reusable-repos-apply.yml` and a stand-in
+  `reusable-dispatch.yml`. The two files are the same. Each requests an
+  `installer` token, writes the result in the job summary, and revokes an
+  issued token at once.
+- In the target repository: `h1-mint.yml`. It runs five requests on each
+  push, tag, pull request and `workflow_dispatch`: `write` from each
+  workflow, `write` for the other repository, and `read` from each workflow.
+
+Each trigger ran once on the unchanged mint and once with fix A. That is 10
+runs and 50 requests.
+
+**`write` for the calling repository:**
+
+| Trigger | Unchanged: apply | Unchanged: dispatch | Fix A: apply | Fix A: dispatch |
+|---------|------------------|---------------------|--------------|-----------------|
+| Push to the default branch | Issued | Issued | Issued | Refused |
+| Push to another branch | Issued | Issued | Refused | Refused |
+| Push of a tag | Issued | Issued | Refused | Refused |
+| Pull request (same repository) | Issued | Issued | Refused | Refused |
+| `workflow_dispatch` on the default branch | Issued | Issued | Refused | Refused |
+
+Fix A refuses with "workflow run not allowed for this role and level".
+
+**`write` for the other repository (H1c):** refused in all 10 runs. On the
+unchanged mint, and on a default-branch push with fix A, the error is "per-repo
+mint requires repos to be exactly the requesting repository". Before it
+refuses, the mint reads `FULLSEND_FOREIGN_INSTALLER_REPOS` on the other
+repository (Finding 1). In the other fix A runs, the policy refuses the
+request first.
+
+**`read`:** issued in all 10 runs, from both workflows, also on the pull
+request. This confirms Finding 3.
+
+**Notes.**
+
+- The OIDC token of a reusable workflow names the called workflow in
+  `job_workflow_ref`, not the caller. The policy binds to the right file.
+- The first quick tunnel request failed with HTTP 429 from Cloudflare. The
+  second request worked. A quick tunnel is good enough for a test, not for a
+  long run.
+- Fork pull requests (H5) are not part of this run.
+
 ### Changes to ADR 0101 from the H1 results
 
 These changes are in draft PR
@@ -205,9 +260,9 @@ Finding 3 caused no change to the ADR. H6 must decide it.
 
 ## Conclusion
 
-In progress. The H1 unit tests gave this outcome for ADR 0101: the ADR must
-change. The changes are in the table above. The sandbox run must confirm H1
-with real GitHub OIDC tokens. H2 to H6 are not started.
+In progress. H1 is complete. The unit tests and the sandbox run with real
+GitHub OIDC tokens give the same outcome for ADR 0101: the ADR must change.
+The changes are in the table above. H2 to H6 are not started.
 
 Each result must give one of these outcomes for ADR 0101:
 
