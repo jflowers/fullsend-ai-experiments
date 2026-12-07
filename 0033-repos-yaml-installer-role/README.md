@@ -35,7 +35,7 @@ maintainers accept the ADR.
 | H1a | The mint can give `installer`/`write` to one workflow file only. Other allowed workflows, for example `reusable-dispatch.yml`, cannot receive it. | Not supported by the unchanged mint. Confirmed with fix A (sandbox, real OIDC tokens). |
 | H1b | The mint can refuse `installer`/`write` when the run is not a push to the default branch: a pull request run, a push to another branch, or a manual run. | Not supported by the unchanged mint. Confirmed with fix A (sandbox, real OIDC tokens). |
 | H1c | The mint gives `installer`/`write` only for the calling repository. A request for another repository fails. | Confirmed on both mints, while no foreign grant exists (Finding 1). |
-| H2 | Under an `installer`/`write` token, `repos install` completes on a sandbox repository: variables, secrets and the scaffold commit. | |
+| H2 | Under an `installer`/`write` token, `repos install` completes on a sandbox repository: variables, secrets and the scaffold commit. | Confirmed with sign-off off. With sign-off on, install stops before any write (#8514). A second apply fails until the first apply's `repos.yaml` changes are merged. |
 | H3 | When apply must change `repos.yaml`, it opens a pull request. After a person merges that pull request, the next apply makes no more changes to `repos.yaml`. | |
 | H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | |
 | H4b | Without the ruleset, the code owners rule alone does not stop the `installer` App. | |
@@ -243,6 +243,64 @@ request. This confirms Finding 3.
   long run.
 - Fork pull requests (H5) are not part of this run.
 
+### H2: repos install under an App token (2026-12-07)
+
+The sandbox from H1, with the fix A mint. The host `reusable-repos-apply.yml`
+gets an `apply` mode: it checks out the calling repository, installs CLI
+`v0.58.0` from the release asset, receives an `installer`/`write` token from
+the mint, and runs `fullsend repos install <repo> -f repos.yaml` with the
+token in `GH_TOKEN`. The target repository calls it on a push to the default
+branch that changes `repos.yaml`. Each change below was a pull request that
+was merged.
+
+`inference.auth` is `openai-api-key`. Install does not run without an
+inference method. The job supplies a fake placeholder key, because inference
+is not part of H2.
+
+| Run | `repos.yaml` change | Result |
+|-----|---------------------|--------|
+| 1 | Add `repos.yaml` (first install) | Success. Install complete: 1 installed, 0 failed. |
+| 2 | Add `defaults.signoff: true` | Failure before any write. The `trace_context` check fails (see below). |
+| 3 | Restore `trace_context` and `fullsend_ref` by hand; sign-off still on | Failure before any write: "signoff requires a GitHub user identity (name and email) — this is not available for GitHub App tokens". `GET /user` returns 403 "Resource not accessible by integration". This is #8514. |
+| 4 | Remove `signoff` | Success. The scaffold pull request is reused ("Scaffold branch and PR up to date"). |
+
+**What the App token wrote in run 1.**
+
+- Variables: `FULLSEND_APP_SET`, `FULLSEND_MINT_URL`,
+  `FULLSEND_REVIEW_CLIENT_ID` and `FULLSEND_TRACE_SIGNING_KEY_ID`.
+- Secrets: `FULLSEND_OPENAI_API_KEY` and `FULLSEND_TRACE_SIGNING_KEY`.
+- Scaffold: a pull request from the App's bot, not a push to the default
+  branch. It adds `.fullsend/config.yaml` and three workflow files. GitHub
+  shows the commit as Verified.
+
+**Permissions.** Install used Actions variables, Secrets, Contents, Pull
+requests and Workflows at write, and Metadata at read. Workflows is
+necessary because the scaffold adds workflow files. Install did not use
+Issues or any administration permission. It found the installation token and
+skipped its OAuth scope check. No step returned 403 when sign-off was off.
+
+**Finding 4: the `repos.yaml` changes from install are necessary, not
+optional.** In run 1, install wrote `fullsend_ref`, `config.trace_context` and
+`config.tracker.github.allowed_targets` into `repos.yaml` in the job. The job
+did not keep these changes. In run 2, install refused the repository:
+"`FULLSEND_TRACE_SIGNING_KEY_ID` is set and the repos.yaml entry has no
+trace_context; install wrote nothing for it". Thus after the first apply,
+each apply fails until a person merges the `repos.yaml` changes of the
+first apply. The apply workflow must open that pull request. ADR 0101 says
+this, but the CLI does not do it. The public values of `trace_context` were
+also in `.fullsend/config.yaml` of the open scaffold pull request. A person
+can restore them from there, as in run 3.
+
+**Finding 5: the manifest selects the mint and the Apps.** With no mint
+settings in `repos.yaml`, install set `FULLSEND_MINT_URL` to the public mint
+and `FULLSEND_APP_SET` to `fullsend-ai`. A reviewer of a `repos.yaml` pull
+request must see these values, because they select which mint and which
+Apps the agents of the repository use.
+
+**#9959 (organization-level inference secrets) was not tested.** Install
+reads only repository secrets for `openai-api-key`, and this run supplied the
+key. A test needs an organization secret and no repository secret.
+
 ### Changes to ADR 0101 from the H1 results
 
 These changes are in draft PR
@@ -262,7 +320,12 @@ Finding 3 caused no change to the ADR. H6 must decide it.
 
 In progress. H1 is complete. The unit tests and the sandbox run with real
 GitHub OIDC tokens give the same outcome for ADR 0101: the ADR must change.
-The changes are in the table above. H2 to H6 are not started.
+The changes are in the table above.
+
+H2 is complete except #9959. Install works under an `installer`/`write` token
+with the permissions in the ADR, but sign-off does not (#8514), and each
+later apply fails until the first apply's `repos.yaml` changes are merged
+(Finding 4). H3 to H6 are not started.
 
 Each result must give one of these outcomes for ADR 0101:
 
