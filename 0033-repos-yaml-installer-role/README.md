@@ -40,7 +40,7 @@ maintainers accept the ADR.
 | H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | |
 | H4b | Without the ruleset, the code owners rule alone does not stop the `installer` App. | |
 | H5 | A pull request from a fork gets no dry run and no mint token. | |
-| H6 | The `read` level is sufficient for `repos install --dry-run` and `repos status`. The workflow's own `GITHUB_TOKEN` writes the pull request comment and the drift issue. | |
+| H6 | The `read` level is sufficient for `repos install --dry-run` and `repos status`. The workflow's own `GITHUB_TOKEN` writes the pull request comment and the drift issue. | Confirmed. `read` must keep `secrets: read`: without it, both commands fail with 403. |
 
 H1c, H4b and H5 are expected results. They are checks, not open questions.
 H4b is in the table because it shows why install must also set up a ruleset,
@@ -352,6 +352,74 @@ secret is the inference key that the job supplies. This does not change
 inference key. H6 or the #9959 test must find what install does when the job
 supplies no key and the secret exists.
 
+### H6: the read level, the dry run and the drift check (2026-12-10)
+
+The sandbox from H3, with the fix A mint. The host reusable workflow gets two
+more modes. `dryrun` runs `repos install --dry-run` and writes the output in
+a pull request comment. `status` runs `repos status`. When status reports
+drift, it opens one issue, or adds a comment to the open issue. Both modes
+get an `installer` token from the mint for the CLI, and write the comment and
+the issue with the job's `GITHUB_TOKEN` (`pull-requests: write`,
+`issues: write`). A new caller in the target repository runs `dryrun` on a
+pull request that changes `repos.yaml`, and `status` by hand, in place of a
+schedule.
+
+To decide Finding 3, the sandbox mint gets a test level `readns`. It has the
+permissions of `read` without `secrets`.
+
+The scaffold pull request from H2 is still open. Thus the shim is not on the
+default branch, and status reports the scaffold files as drift in each run.
+
+| Run | Level | Result |
+|-----|-------|--------|
+| Dry run on a pull request that adds `app_set` | `read` | Exit 0. No 403. `GITHUB_TOKEN` wrote the comment. The output says only "Would install (new)" (see below). |
+| Same | `readns` | Failure before any output: "checking secret `FULLSEND_TRACE_SIGNING_KEY`: github api: 403". |
+| Status | `read` | Exit 1 with drift. No 403. `GITHUB_TOKEN` opened the drift issue. |
+| Status | `readns` | Error: "checking secret `FULLSEND_OPENAI_API_KEY`: github api: 403". |
+| Status, after `FULLSEND_APP_SET` was changed by hand | `read` | The change is not reported (see below). The run added a comment to the open issue. |
+| Status, after `FULLSEND_MINT_URL` was changed by hand | `read` | "`FULLSEND_MINT_URL` differs" is reported. |
+| Apply (`write`) with no inference key, after a comment change in `repos.yaml` | `write` | Success. "Reusing existing repository secrets". Three variables set again. No write-back pull request. |
+
+**Finding 3 is decided: `read` must keep `secrets: read`.** The dry run and
+status check that each secret exists. Without `secrets: read`, both fail with
+403. The GitHub `secrets: read` permission shows secret names and dates, not
+values. The `read` level can stay not bound to one workflow, because it can
+change nothing.
+
+**The H3 question is answered: apply needs no inference key when the secret
+exists.** With no key, install reuses the existing secret, as the CLI
+documentation says. Thus the apply workflow does not hold the inference key.
+An admin or an organization secret (#9959) supplies the key one time.
+
+**Finding 7: the drift check reports only the values that `repos.yaml`
+selects.** With no `app_set` in `repos.yaml`, status accepted a changed
+`FULLSEND_APP_SET`. This agrees with the CLI documentation: an undeclared
+`app_set` keeps the existing variable. `FULLSEND_MINT_URL` comes from the
+manifest, also when the manifest does not declare it, so its change was
+reported. Together with Finding 5: a repository that must not change its
+Apps must declare `app_set` in `repos.yaml`.
+
+**Finding 8: the dry run gave a reviewer little information in this state.**
+The pull request added `app_set`, but the dry run said only "Not installed,
+performing full install" and "Would install (new)". It did not name the
+variable that would change. Status, in the same state, said "installed" with
+drift. The cause is the open scaffold pull request: the shim is not on the
+default branch. An installed repository can give a different result. H4 or a
+later run must repeat the dry run after the scaffold pull request merges.
+
+**Workflow notes for the managed workflow.**
+
+- Two status runs at the same time opened two drift issues. The workflow must
+  use a concurrency group.
+- GitHub checks the permissions of each job in a called workflow, also of a
+  job that the run skips. The apply caller gave only `contents: read`, and
+  the first apply run had a startup failure. Thus each caller must grant the
+  permissions of all jobs in the reusable workflow, or the apply and the
+  checks must be in different reusable workflows. Each job still limits its
+  own `GITHUB_TOKEN`.
+- GitHub runs a step with `bash -e`. A step that must report a failure of the
+  CLI must turn off `-e`.
+
 ### Changes to ADR 0101 from the H1 results
 
 These changes are in draft PR
@@ -365,7 +433,7 @@ PR description also tells reviewers about them.
 | H1a, H1b, 2 | Decision | New bullet "Bind `installer`/`write` to one workflow run". This is fix A: a policy for each role and level, with full workflow paths, an event limit and a default-branch check. An environment check (fix B) is not sufficient as the only check. It can be an added check. | `19829302e` |
 | H1a, H1b, 1 | Consequences | The mint must change before the workflow can operate. Each `installer`/`write` request costs four more GitHub API calls. | `19829302e` |
 
-Finding 3 caused no change to the ADR. H6 must decide it.
+Finding 3 caused no change to the ADR. H6 decided it: the `read` level keeps `secrets: read`. The ADR does not list the permissions of `read`. It can name them.
 
 ## Conclusion
 
@@ -381,8 +449,14 @@ later apply fails until the first apply's `repos.yaml` changes are merged
 H3 is complete. The write-back pull request that ADR 0101 requires works under
 the `installer`/`write` token, and a first install takes two merges. The
 second apply makes no change. Install rewrites the full file (Finding 6). The
-ADR does not say how a reviewer sees the changed values. H4 to H6 are not
-started.
+ADR does not say how a reviewer sees the changed values.
+
+H6 is complete. The `read` level, with `secrets: read`, is sufficient for the
+dry run and status, and the job's `GITHUB_TOKEN` writes the comment and the
+issue. The ADR is correct for this part. Apply needs no inference key when
+the secret exists. The drift check reports only the values that `repos.yaml`
+selects (Finding 7). The dry run must be repeated on an installed repository
+(Finding 8). H4 and H5 are not started.
 
 Each result must give one of these outcomes for ADR 0101:
 
