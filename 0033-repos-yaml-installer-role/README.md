@@ -39,7 +39,7 @@ maintainers accept the ADR.
 | H3 | When apply must change `repos.yaml`, it opens a pull request. After a person merges that pull request, the next apply makes no more changes to `repos.yaml`. | Confirmed. Two apply runs in total. Install rewrites the full file (Finding 6). |
 | H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | Confirmed. Merges and a direct push fail. The App cannot delete the ruleset. |
 | H4b | Without the ruleset, the code owners rule alone does not stop the `installer` App. | Confirmed. The App merged two pull requests and pushed to the default branch (Finding 9). |
-| H5 | A pull request from a fork gets no dry run and no mint token. | |
+| H5 | A pull request from a fork gets no dry run and no mint token. | Confirmed. The run gets no OIDC request token, so no mint request occurs. The check job fails, not skips. |
 | H6 | The `read` level is sufficient for `repos install --dry-run` and `repos status`. The workflow's own `GITHUB_TOKEN` writes the pull request comment and the drift issue. | Confirmed. `read` must keep `secrets: read`: without it, both commands fail with 403. |
 
 H1c, H4b and H5 are expected results. They are checks, not open questions.
@@ -487,6 +487,50 @@ An approval from the App counts as a review, but not as a code owner review,
 because the App is not in the owners team. The ruleset must not let the App
 bypass it.
 
+### Finding 8 repeated, and H5: a pull request from a fork (2026-12-11)
+
+The sandbox from H4. Before the scaffold pull request merged, the two shim
+workflows (`fullsend.yaml` and `fullsend-fork-pr.yaml`) were disabled. Their
+dispatch job calls fullsend's reusable dispatch workflow with the production
+mint URL that install set, on each pull request. The sandbox must not send
+events to the production mint. The files stay on the default branch.
+
+**Finding 8 is decided: it was a result of the sandbox state.** After the
+scaffold pull request merged, `repos status` reported the repository as
+installed with no drift. A new pull request added `app_set` again, as in H6.
+
+| Level | Dry run result |
+|-------|----------------|
+| `read` | Exit 0. "Would update variable `FULLSEND_APP_SET`". "1 converged". `GITHUB_TOKEN` wrote the comment. |
+| `readns` | Failure: "checking secret `FULLSEND_TRACE_SIGNING_KEY`: github api: 403", as in H6. |
+
+On an installed repository, the dry run names each variable that changes. It
+does not show the old value or the new value. A reviewer sees which value
+changes, but must read the diff of `repos.yaml` for the new value. This is a
+small gap in the CLI, not in the design.
+
+**H5: a pull request from a fork.** A fork of the target repository, in a
+personal account, opened a pull request that changes `repos.yaml`. The
+pull request author is an org owner, so GitHub did not ask for an approval
+to run workflows.
+
+- The dry run caller (`pull_request`, paths `repos.yaml`) started. Both check
+  jobs failed in the first step: `ACTIONS_ID_TOKEN_REQUEST_TOKEN: unbound
+  variable`. GitHub gives no OIDC token to a `pull_request` run from a fork,
+  although the caller asks for `id-token: write`.
+- The mint log has no new line. No request to the mint occurred.
+- No comment was written. The job did not reach that step. In a fork run,
+  the job's `GITHUB_TOKEN` is also read-only.
+- No other workflow started. The shim workflows were disabled (see above).
+
+The result agrees with ADR 0101: a pull request from a fork gets no dry run
+and no token. But the job fails. A fork pull request shows a failed check,
+with no reason that a reviewer can read. The managed workflow must skip the
+dry run when `github.event.pull_request.head.repo.id` is not the
+repository ID, as the shim does. A pull request from a fork can then get a
+dry run only after a person merges it, or from a later run on a branch in the
+repository.
+
 ### Changes to ADR 0101 from the H1 results
 
 These changes are in draft PR
@@ -502,15 +546,15 @@ PR description also tells reviewers about them.
 
 Finding 3 caused no change to the ADR. H6 decided it: the `read` level keeps `secrets: read`. ADR commit `30bbb9fb9` now lists the permissions of `read`.
 
-Finding 9 is not yet in the ADR. The ADR says that the repository must keep a
-code owners rule on `repos.yaml`. It must say that a ruleset on the default
-branch, which requires code owner review and has no bypass for the App, is
-necessary. An admin makes the ruleset. The dry run and status report when it
-is missing.
+Finding 9 is in the ADR. Commit `aecbbbc5e` makes privileged apply depend on an
+enforcing rule for `repos.yaml`, the managed workflows and the code owners
+file. Commit `7742a814e` adds the H4 evidence: the App is not in the bypass
+list, the token cannot make or delete the rule, and apply cannot start itself
+again only with the rule.
 
 ## Conclusion
 
-In progress. H1 is complete. The unit tests and the sandbox run with real
+All hypotheses are complete. Only #9959 is not tested. H1 is complete. The unit tests and the sandbox run with real
 GitHub OIDC tokens give the same outcome for ADR 0101: the ADR must change.
 The changes are in the table above.
 
@@ -528,14 +572,18 @@ H6 is complete. The `read` level, with `secrets: read`, is sufficient for the
 dry run and status, and the job's `GITHUB_TOKEN` writes the comment and the
 issue. The ADR is correct for this part. Apply needs no inference key when
 the secret exists. The drift check reports only the values that `repos.yaml`
-selects (Finding 7). The dry run must be repeated on an installed repository
-(Finding 8).
+selects (Finding 7). On an installed repository, the dry run names each
+variable that changes, but not the values (Finding 8).
 
 H4 is complete. A ruleset that requires code owner review stops the
 `installer`/`write` token. The code owners rule alone does not stop it: the
 App merged pull requests with no review and pushed to the default branch, and
 its pushes start workflows (Finding 9). The ADR must change: the ruleset is
-necessary, not a recommendation. H5 is not started.
+necessary, not a recommendation.
+
+H5 is complete. A pull request from a fork gets no OIDC token, so it gets no
+dry run and makes no mint request. The ADR is correct. The managed workflow
+must skip fork pull requests, so that they do not show a failed check.
 
 Each result must give one of these outcomes for ADR 0101:
 
