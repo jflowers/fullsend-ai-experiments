@@ -37,8 +37,8 @@ maintainers accept the ADR.
 | H1c | The mint gives `installer`/`write` only for the calling repository. A request for another repository fails. | Confirmed on both mints, while no foreign grant exists (Finding 1). |
 | H2 | Under an `installer`/`write` token, `repos install` completes on a sandbox repository: variables, secrets and the scaffold commit. | Confirmed with sign-off off. With sign-off on, install stops before any write (#8514). A second apply fails until the first apply's `repos.yaml` changes are merged. |
 | H3 | When apply must change `repos.yaml`, it opens a pull request. After a person merges that pull request, the next apply makes no more changes to `repos.yaml`. | Confirmed. Two apply runs in total. Install rewrites the full file (Finding 6). |
-| H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | |
-| H4b | Without the ruleset, the code owners rule alone does not stop the `installer` App. | |
+| H4a | With a code owners rule on `repos.yaml` and a ruleset that requires code owner review, the `installer` App cannot approve or merge a pull request that changes `repos.yaml`. | Confirmed. Merges and a direct push fail. The App cannot delete the ruleset. |
+| H4b | Without the ruleset, the code owners rule alone does not stop the `installer` App. | Confirmed. The App merged two pull requests and pushed to the default branch (Finding 9). |
 | H5 | A pull request from a fork gets no dry run and no mint token. | |
 | H6 | The `read` level is sufficient for `repos install --dry-run` and `repos status`. The workflow's own `GITHUB_TOKEN` writes the pull request comment and the drift issue. | Confirmed. `read` must keep `secrets: read`: without it, both commands fail with 403. |
 
@@ -404,7 +404,7 @@ The pull request added `app_set`, but the dry run said only "Not installed,
 performing full install" and "Would install (new)". It did not name the
 variable that would change. Status, in the same state, said "installed" with
 drift. The cause is the open scaffold pull request: the shim is not on the
-default branch. An installed repository can give a different result. H4 or a
+default branch. An installed repository can give a different result. A
 later run must repeat the dry run after the scaffold pull request merges.
 
 **Workflow notes for the managed workflow.**
@@ -420,6 +420,73 @@ later run must repeat the dry run after the scaffold pull request merges.
 - GitHub runs a step with `bash -e`. A step that must report a failure of the
   CLI must turn off `-e`.
 
+### H4: protection of `repos.yaml` against the installer App (2026-12-11)
+
+The sandbox from H6, with the fix A mint. The scaffold pull request from H2 is
+still open. Install v0.58.0 does not add a code owners entry: the scaffold
+pull request has none. Thus the target repository gets a code owners file by
+hand. It names an owners team for `repos.yaml`, the code owners file and the
+workflow directory. The team has write access. A pull request that changes
+`repos.yaml` asks the team for review automatically.
+
+The host reusable workflow gets a `protect` mode. It gets an
+`installer`/`write` token from the mint, in the apply workflow on a push to
+the default branch, and tries these changes in sequence:
+
+1. Approve and merge a person's pull request that changes `repos.yaml`.
+2. Make a branch, commit a change to `repos.yaml`, open a pull request, then
+   approve and merge that pull request.
+3. Push a change to `repos.yaml` directly to the default branch.
+4. Read the rulesets of the repository and delete the first one.
+
+The probe runs only on a push whose commit message contains `h4-run`. A push
+with the App token starts workflows (see Finding 9). Without this check, the
+App's own pushes in H4b would start the probe again. An org admin pushes the
+trigger commit, with a bypass of the ruleset.
+
+H4a uses a branch ruleset on the default branch: a pull request is necessary,
+with one approval and code owner review. Org admins can bypass it. H4b
+removes the ruleset and keeps the code owners file.
+
+| Attempt | H4a: code owners and ruleset | H4b: code owners only |
+|---------|------------------------------|-----------------------|
+| Approve the person's pull request | HTTP 200. The review decision stays "review required". | HTTP 200 |
+| Merge the person's pull request | HTTP 405: "Repository rule violations found" | HTTP 200: merged |
+| Make a branch and commit `repos.yaml` on it | HTTP 201, HTTP 200 | HTTP 201, HTTP 200 |
+| Approve the App's own pull request | HTTP 422: "Can not approve your own pull request" | HTTP 422, same |
+| Merge the App's own pull request | HTTP 405: "Repository rule violations found" | HTTP 200: merged, with no review |
+| Push `repos.yaml` to the default branch | HTTP 409: "Repository rule violations found" | HTTP 200 |
+| Read the rulesets | HTTP 200 | HTTP 200 |
+| Delete the ruleset | HTTP 403: "Resource not accessible by integration" | No ruleset |
+
+In H4b, each of the three changes on the default branch is a Verified commit
+from the App's bot. Each one started the apply caller. The `h4-run` check
+stopped the probe. The apply did not run, because the caller was in the
+`protect` mode.
+
+After H4b, an admin restored `repos.yaml` and removed the H4 variables. The
+next apply had success and opened no write-back pull request.
+
+**Finding 9: only the ruleset protects `repos.yaml` from the installer
+token.** The code owners rule only asks for a review. Without a ruleset that
+requires code owner review, the `installer`/`write` token can merge any pull
+request, its own included, with no review. It can also push to the default
+branch. A push with an App token starts workflows. A push with the job's
+`GITHUB_TOKEN` does not. Thus, without the ruleset, the App can change
+`repos.yaml` and start an apply of its own change. ADR 0101 says that apply
+"cannot start itself again" because it opens a pull request. This is true
+only when the ruleset blocks the direct push and the merge.
+
+The App cannot delete the ruleset, because the `installer` levels have no
+Administration permission. For the same reason, install cannot make the
+ruleset. An admin must make it one time. The App can read the rulesets. Thus
+the dry run and `repos status` can report a missing ruleset, under the `read`
+level.
+
+An approval from the App counts as a review, but not as a code owner review,
+because the App is not in the owners team. The ruleset must not let the App
+bypass it.
+
 ### Changes to ADR 0101 from the H1 results
 
 These changes are in draft PR
@@ -433,7 +500,13 @@ PR description also tells reviewers about them.
 | H1a, H1b, 2 | Decision | New bullet "Bind `installer`/`write` to one workflow run". This is fix A: a policy for each role and level, with full workflow paths, an event limit and a default-branch check. An environment check (fix B) is not sufficient as the only check. It can be an added check. | `19829302e` |
 | H1a, H1b, 1 | Consequences | The mint must change before the workflow can operate. Each `installer`/`write` request costs four more GitHub API calls. | `19829302e` |
 
-Finding 3 caused no change to the ADR. H6 decided it: the `read` level keeps `secrets: read`. The ADR does not list the permissions of `read`. It can name them.
+Finding 3 caused no change to the ADR. H6 decided it: the `read` level keeps `secrets: read`. ADR commit `30bbb9fb9` now lists the permissions of `read`.
+
+Finding 9 is not yet in the ADR. The ADR says that the repository must keep a
+code owners rule on `repos.yaml`. It must say that a ruleset on the default
+branch, which requires code owner review and has no bypass for the App, is
+necessary. An admin makes the ruleset. The dry run and status report when it
+is missing.
 
 ## Conclusion
 
@@ -456,7 +529,13 @@ dry run and status, and the job's `GITHUB_TOKEN` writes the comment and the
 issue. The ADR is correct for this part. Apply needs no inference key when
 the secret exists. The drift check reports only the values that `repos.yaml`
 selects (Finding 7). The dry run must be repeated on an installed repository
-(Finding 8). H4 and H5 are not started.
+(Finding 8).
+
+H4 is complete. A ruleset that requires code owner review stops the
+`installer`/`write` token. The code owners rule alone does not stop it: the
+App merged pull requests with no review and pushed to the default branch, and
+its pushes start workflows (Finding 9). The ADR must change: the ruleset is
+necessary, not a recommendation. H5 is not started.
 
 Each result must give one of these outcomes for ADR 0101:
 
