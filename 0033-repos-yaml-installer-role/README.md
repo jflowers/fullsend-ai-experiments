@@ -1,6 +1,6 @@
 ---
 title: "33. Apply repos.yaml on merge under a mint installer role"
-status: Active
+status: Concluded
 topics:
   - security
   - mint
@@ -122,6 +122,19 @@ experiment. The results go into ADR 0101 and ADR 0084.
 
 Delete the test App, the sandbox repositories, the tunnel and the PEM. Do
 not commit tokens, PEMs, App IDs or the sandbox org name.
+
+Clean up on 2026-12-11:
+
+- The local mint and the tunnel are stopped.
+- The test level `readns` is removed from the local mint configuration.
+- The drift issues and the H1b pull request are closed.
+- The code owners team from H4 is deleted. The code owners file in the
+  target repository still names it.
+- The H4 ruleset and the H4 variables were removed after H4.
+- The fork from H5 is deleted.
+
+The test App, the two sandbox repositories and the PEM are kept, so that a
+later run can use them. Delete them when ADR 0101 is decided.
 
 ## Results
 
@@ -552,9 +565,24 @@ file. Commit `7742a814e` adds the H4 evidence: the App is not in the bypass
 list, the token cannot make or delete the rule, and apply cannot start itself
 again only with the rule.
 
+All ADR 0101 commits that came from this experiment:
+
+| Result | Change | Commit |
+|--------|--------|--------|
+| Finding 1 | No foreign grants for `installer` | `87bcf9019` |
+| H1a, H1b, Finding 2 | Bind `installer`/`write` to one workflow run | `19829302e` |
+| H2, Finding 4 | The write-back pull request is necessary | `0175ebc01` |
+| H3, Finding 6 | The write-back pull request shows each changed value | `4ac38590e` |
+| H6, Findings 3 and 7 | The `read` level permissions, the check rules, declare each protected value | `30bbb9fb9` |
+| H4, Finding 9 | The ruleset is necessary and also stops the installer token | `aecbbbc5e`, `7742a814e` |
+| H5 | Skip the dry run for pull requests from forks | `f376b57ab` |
+
 ## Conclusion
 
-All hypotheses are complete. Only #9959 is not tested. H1 is complete. The unit tests and the sandbox run with real
+All hypotheses are complete. Only #9959 is not tested. The design of ADR
+0101 works. It needed the changes in the table above, and no new option.
+
+H1 is complete. The unit tests and the sandbox run with real
 GitHub OIDC tokens give the same outcome for ADR 0101: the ADR must change.
 The changes are in the table above.
 

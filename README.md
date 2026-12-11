@@ -34,7 +34,7 @@ Experiments for the fullsend platform — each tests a hypothesis about autonomo
 | 0026 | [Statistical significance for non-deterministic evals](0026-eval-statistical-significance/) | Concluded |
 | 0027 | [Software Development Life Cycle](0027-sdlc/) | Concluded |
 | 0029 | [Gemara-assessed auto-merge for Fullsend PRs](0029-gemara-auto-merge/) | Concluded |
-| 0033 | [Apply repos.yaml on merge under a mint installer role](0033-repos-yaml-installer-role/) | Active |
+| 0033 | [Apply repos.yaml on merge under a mint installer role](0033-repos-yaml-installer-role/) | Concluded |
 
 ## Conventions
 
