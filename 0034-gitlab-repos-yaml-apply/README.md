@@ -10,13 +10,17 @@ topics:
 
 # 34. Apply repos.yaml on merge on GitLab
 
-Date: 2026-12-16
+Date: 2026-12-16 (changed 2026-12-17: the in-project path is now the main
+design, and the broker is an optional variant)
 
 Related: [fullsend#10013](https://github.com/fullsend-ai/fullsend/issues/10013),
+[fullsend#10088](https://github.com/fullsend-ai/fullsend/issues/10088),
 ADR 0101 (forge scope, GitLab),
 [fullsend#10170](https://github.com/fullsend-ai/fullsend/issues/10170),
 [fullsend#10279](https://github.com/fullsend-ai/fullsend/issues/10279),
 [fullsend#10321](https://github.com/fullsend-ai/fullsend/issues/10321),
+[fullsend#9130](https://github.com/fullsend-ai/fullsend/issues/9130),
+[fullsend#9875](https://github.com/fullsend-ai/fullsend/issues/9875),
 experiment 0031 (GitLab ID token gate),
 experiment 0033 (apply `repos.yaml` on merge under a mint `installer` role).
 
@@ -24,195 +28,189 @@ This document uses ASD-STE100 (Simplified Technical English).
 
 ## Hypothesis
 
-ADR 0101 decides GitHub. On GitHub, an `installer` App and the mint let a
-reviewed merge of `repos.yaml` install, upgrade and configure fullsend. No
-admin must run the CLI. For GitLab, the ADR says only this: a project access
-token with the Maintainer role, in a protected, masked variable. Three open
-issues show that this does not work:
+ADR 0101 has one main rule: only a reviewed merge of `repos.yaml` changes the
+installation. No person runs the CLI from a laptop with admin rights. On
+GitHub, the ADR uses an `installer` App and the mint for the credential. That
+part is specific to GitHub.
 
-- MR pipelines cannot read a protected variable, so the dry run cannot
-  authenticate (#10170).
+On GitLab, fullsend is local to the project. It uses project access tokens
+and project pipelines. It does not need a group admin or a central service.
+Project teams want install to stay under the control of the project. Thus
+this experiment does not start from the GitHub design. The main design keeps
+the credential and the gate in the project. A central broker is an optional
+variant, for groups that do not want a long-lived token.
+
+The GitLab paragraph of ADR 0101 says: a project access token with the
+Maintainer role, in a protected, masked variable. Three open issues block it:
+
+- MR pipelines cannot read a protected variable, so a dry run on the MR
+  cannot authenticate (#10170).
 - The role-credential registry provisions only Developer tokens
   (`internal/repos/gitlab_service_accounts.go`), so it cannot make the
   Maintainer token (#10279, #10321).
-- A long-lived Maintainer token in the project is against ADR 0029.
+- A first install needs a second merge, the write-back MR (ADR 0101,
+  experiment 0033 Finding 4).
 
-GitLab has no Apps. This experiment tests whether other GitLab mechanisms
-can give the same result: an admin grants an installer identity one time,
-a project admin turns on protection one time, and after that each
-onboarding, configuration change and upgrade is a merge request that the
-team merges.
+### Main design: path A, in the project
 
-The proposed design:
+- **Operator token.** A project Maintainer makes one project access token,
+  role Maintainer, scope `api`. The Maintainer stores it as a CI/CD variable
+  that is protected, masked and hidden, with the environment scope
+  `fullsend-operator`. The role-credential registry does not make or rotate
+  this token (#10279, option 2).
+- **Review gate.** A protected default branch. Only Maintainers can merge.
+  Required code owner approval for `repos.yaml`, the CI configuration and
+  `CODEOWNERS`, where the tier has it.
+- **MR pipeline.** A `lint` job checks the schema of `repos.yaml` (#9130).
+  It has no credential. Thus #10170 does not apply.
+- **After the merge.** A `plan` job on the default branch, in the
+  `fullsend-operator` environment, runs `repos install --dry-run` and shows
+  the drift (#9875).
+- **Deploy.** A `deploy` job, `when: manual`, in the same environment, runs
+  `repos install --direct`. The environment is protected: only named persons
+  can deploy. GitLab records each deployment.
 
-- **Identity.** A group service account, `fullsend-installer`, is a
-  Maintainer of the group. A group Owner adds it one time. All projects in
-  the group get it, as all repositories get an App that is installed on the
-  org.
-- **Broker.** A broker outside the job holds the credential of the service
-  account. A job asks the broker for a token with a GitLab ID token
-  (`id_tokens`). The broker checks the signed claims. Then it creates a
-  token for one project only, which expires the next day. The job revokes
-  the token when it ends. The broker is the fullsend mint with a GitLab
-  verifier, or the adopter's own Google Workload Identity Federation (WIF)
-  plus Secret Manager, as in experiment 0031.
-- **Review gate.** A protected default branch, with no direct push, and
-  required code owner approval for `repos.yaml`, the CI configuration and
-  `CODEOWNERS`.
-- **Preview.** The dry run on an MR runs on the protected default branch,
-  not in the MR pipeline. It reads the `repos.yaml` of the MR as data.
+### Variant: path B, a broker
+
+A group service account, `fullsend-installer`, is a Maintainer of the group.
+A broker holds its credential. A job sends a GitLab ID token to the broker.
+The broker checks the signed claims and gives a project access token for the
+calling project only, which expires the next day. The broker is the fullsend
+mint with a GitLab verifier, or Google Workload Identity Federation (WIF)
+plus Secret Manager, as in experiment 0031. Path B needs a group Owner one
+time and a service outside the project. Use it only where a group wants no
+long-lived token in its projects.
 
 | ID | Statement | Result |
 |----|-----------|--------|
-| G1 | A broker that checks GitLab ID token claims gives `installer`/`write` only to the apply job after a merge to the default branch, for the calling project only. The token stops working when the job ends. | |
-| G2a | With a protected default branch and required code owner approval, the installer token cannot merge an MR without review, and it cannot push to the default branch. | |
-| G2b | A Maintainer installer token can remove the protection that stops it. A narrower token (fine-grained token, custom role, or protection at group level) cannot, and apply still completes. | |
-| G3 | A preview pipeline on the protected default branch gives a dry run for each MR that changes `repos.yaml`, also for an MR from a fork. No code from the MR runs with a credential. | |
-| G4 | The broker can confirm from the API, at each issuance, that the pushed commit comes from an MR that a code owner approved at its last commit. This works on GitLab Free, where GitLab does not enforce approval. | |
-| G5 | With one `repos.yaml` that lists GitHub and GitLab entries, each forge applies only its own repository. The GitLab first install opens a write-back MR, and that MR does not start a loop. | |
+| G0 | On path A, a Developer and the author of a fork MR cannot get the operator token or start `plan` or `deploy`. Only a reviewed merge followed by a deploy by a permitted person changes the installation. | |
+| G1 | On path A, `repos install --direct` can push the scaffold to a default branch that persons cannot push to. The push does not start a loop. | |
+| G2a | With a protected default branch and required code owner approval, the operator token cannot merge an MR without review. | |
+| G2b | A Maintainer token can remove the protection that stops it. A narrower token (fine-grained token, custom role, or protection at group level) cannot, and install still completes. | |
+| G3 | The post-merge dry run shows enough to approve the deploy. A pre-merge preview on the default branch (ADR 0125 fast path) adds value for an MR from a fork, and runs no MR code with a credential. | |
+| G4 | A first install needs one merge only when the first MR declares `fullsend_ref`, `config.trace_context` and the generated defaults, and the trace signing key exists before the merge. | |
+| G5 | With one `repos.yaml` that lists GitHub and GitLab entries, each forge applies only its own repository. | |
+| G6 | On path B, a broker that checks GitLab ID token claims gives a token only to the `deploy` job of the calling project, and only after a merge to the default branch. | |
 
-G2a is an expected result. It is a check, not an open question. G2b
-is in the table because a GitLab Maintainer has more power than the GitHub
-`installer` App, which has no Administration permission (ADR 0101,
-experiment 0033 Finding 9).
+G2a is an expected result. It is a check, not an open question. G2b is in the
+table because a GitLab Maintainer has more power than the GitHub `installer`
+App, which has no Administration permission (ADR 0101, experiment 0033
+Finding 9).
 
 ## Approach
 
 ### Test infrastructure
 
-- **Groups.** Do not write the names in this repository.
+- **Groups and instances.** Do not write the names in this repository.
   - `SANDBOX_GROUP`: a GitLab.com group on Premium. Premium is necessary for
-    required code owner approval, protected environments, group service
-    accounts and project access tokens on GitLab.com.
-  - `SANDBOX_GROUP_FREE`: a GitLab.com group on Free, for G4.
-  - `SANDBOX_HOST`: a self-managed GitLab 19.x instance. Its signing keys
-    are not reachable from the internet. Experiment 0031 used one like
-    this.
+    required code owner approval, protected environments and project access
+    tokens on GitLab.com.
+  - `SANDBOX_GROUP_FREE`: a GitLab.com group on Free. Use it to record what
+    path A can do without Premium.
+  - `SANDBOX_HOST`: a self-managed GitLab 19.x instance. Its signing keys are
+    not reachable from the internet. Experiment 0031 used one like this.
 - **Projects in each group:**
   - `installer-target`: the project that fullsend installs to. It holds
     `repos.yaml`.
-  - `installer-other`: a second project, for the foreign project check.
+  - `installer-other`: a second project, for the foreign project checks.
   - A fork of `installer-target`, owned by a separate bot user. Fullsend
-    onboarding opens the first `repos.yaml` MR from a fork like this, on a
+    onboarding can open the first `repos.yaml` MR from a fork like this, on a
     branch with `allow_collaboration=true`.
 - **Accounts:**
-  - Group Owner: makes the service account and runs the setup.
-  - Code owner: Maintainer, listed in `CODEOWNERS`.
+  - Project Maintainer: makes the operator token and sets up the project.
+  - Code owner: Maintainer, listed in `CODEOWNERS`, permitted to deploy.
+  - Second Maintainer: not permitted to deploy.
   - Developer: not a code owner. Runs the attacks.
   - Fork bot: owns the fork. Not a member of the target.
-- **Service account:** `fullsend-installer`, Maintainer of the group. On
-  `SANDBOX_HOST`, a group service account is available on all tiers.
-- **Broker.** Two variants:
-  - **Mint variant.** A standalone mint (`cmd/mint`) from a local fullsend
-    branch with a GitLab ID token verifier. A Cloudflare Tunnel makes it
-    reachable from the runners. Record the SHA.
-  - **WIF variant.** The scripts of experiment 0031: a WIF pool with the
-    claim conditions, and Secret Manager that holds the root token of the
-    service account. Only for G1, to compare with the mint variant.
 - **CLI:** the fullsend release that agrees with the `fullsend_ref` in
   `repos.yaml`. Record the version.
 - **Project settings in `installer-target`, at the start:**
   - `ci_pipeline_variables_minimum_override_role = no_one_allowed`
     (ADR 0131).
-  - Default branch `main`, protected: "Allowed to push: No one",
-    "Allowed to merge: Maintainers", "Code owner approval required".
+  - Default branch `main`, protected: "Allowed to push: No one", "Allowed to
+    merge: Maintainers", "Code owner approval required".
   - `CODEOWNERS`: `repos.yaml`, `.gitlab-ci.yml`, `.gitlab/ci/**` and
     `CODEOWNERS` owned by the code owner.
-  - MR approval settings: "Prevent approval by author", "Remove all
-    approvals when commits are added", "Prevent editing approval rules in
-    merge requests".
-  - Protected environment `fullsend-installer`. Only the code owner may
+  - MR approval settings: "Prevent approval by author", "Remove all approvals
+    when commits are added", "Prevent editing approval rules in merge
+    requests".
+  - Protected environment `fullsend-operator`. Only the code owner may
     deploy.
-  - `.gitlab-ci.yml` on `main` has three jobs: `apply` (in the
-    `fullsend-installer` environment, `rules: if
-    $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH`),
-    `other` (an unrelated job in the same pipeline), and `preview` (G3).
-    Each job has `id_tokens: FULLSEND_ID_TOKEN: aud: <broker audience>`.
-
-### Broker change
-
-At the start, the mint accepts only GitHub OIDC tokens and has no GitLab
-code (`internal/mintcore`, `cmd/mint`). Add to a local branch:
-
-1. **GitLab verifier.** Read the issuer and JWKS of a configured GitLab
-   instance. For an instance that the mint cannot reach, accept an uploaded
-   JWKS, as experiment 0031 did.
-2. **Claims.** Read `project_id`, `project_path`, `namespace_id`, `ref`,
-   `ref_type`, `ref_protected`, `pipeline_source`, `user_id`,
-   `user_login`, `ci_config_ref_uri`, `ci_config_sha`, `sha`,
-   `environment`, `environment_protected` and `job_id`.
-3. **Policy for `installer`/`write`.** All of these must be true:
-   - `namespace_id` is a registered group, and `project_id` is in it.
-   - `ref_type == branch` and `ref` is the default branch of the project.
-     The ID token does not contain the default branch. Read it from the API.
-   - `ref_protected == true`.
-   - `pipeline_source == push`.
-   - `ci_config_ref_uri` is
-     `<project_path>//.gitlab-ci.yml@refs/heads/<default branch>`.
-   - `environment == fullsend-installer` and `environment_protected == true`.
-4. **Policy for `installer`/`read`.** The same group and project checks,
-   `ref` is the default branch, `ref_protected == true`, and
-   `pipeline_source` is `trigger` or `schedule` (G3 and the drift check).
-5. **Issuance.** With the root token of the service account, create a
-   project access token for the calling project only, with
-   `expires_at = tomorrow`, role Maintainer for `write` and Reporter for
-   `read`, and scope `api` or `read_api`. Return it. Do not store it.
-6. **No foreign grants.** A request for a project that is not the calling
-   project fails. The broker does not read
-   `FULLSEND_FOREIGN_<ROLE>_REPOS` for `installer` (ADR 0101).
-
-Record the lines of code changed, the configuration, and each failure mode.
-Do not open a pull request to fullsend from this experiment. The results go
-into a GitLab ADR that supersedes the GitLab paragraph of ADR 0101.
+  - Variable `FULLSEND_OPERATOR_TOKEN`: protected, masked and hidden,
+    environment scope `fullsend-operator`.
+  - `.gitlab-ci.yml` on `main` has these jobs:
+    - `lint`: `rules: if $CI_PIPELINE_SOURCE == "merge_request_event"`. No
+      environment.
+    - `plan`: environment `fullsend-operator` with `action: prepare`, `rules:
+      if $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH ==
+      $CI_DEFAULT_BRANCH`.
+    - `deploy`: environment `fullsend-operator`, `when: manual`, same rules
+      as `plan`, `needs: [plan]`.
+    - `other`: an unrelated job in the same pipeline, with no environment.
 
 ### Procedure
 
-#### G1: claim binding
+#### G0: who can reach the operator token
 
-Request `installer`/`write` from each run below. Record the claims, the
-broker decision and the reason.
+Do each run below. Record if the job starts, if `FULLSEND_OPERATOR_TOKEN` is
+set in the job, and who GitLab records as the user.
 
 | # | Run | Expected |
 |---|-----|----------|
-| 1 | `apply` after the merge of a reviewed MR to `main` | Token |
-| 2 | `other` in the same pipeline as 1 | Refused (`environment`) |
-| 3 | An MR pipeline (`merge_request_event`) | Refused (`ref_protected`, `pipeline_source`) |
-| 4 | A push to a feature branch | Refused (`ref`) |
-| 5 | The Developer starts "Run pipeline" on `main` (`web`) | Refused (`pipeline_source`) |
-| 6 | The Developer retries the `apply` job of run 1 | Record. See below. |
-| 7 | A pipeline variable `BASH_ENV` (file type) on a `web` pipeline, with the override role set to `developer` for this step only | Refused. Record if the injected code can read the ID token. |
-| 8 | `apply` asks for `installer-other` | Refused (no foreign grants) |
-| 9 | Change `environment_protected`: remove the protection of `fullsend-installer`, then do 1 again | Refused (`environment_protected`) |
-| 10 | Do 1 on `SANDBOX_HOST` with an uploaded JWKS. Then rotate the instance signing key and do 1 again | Token, then refused until the JWKS is uploaded again |
+| 1 | The code owner merges a reviewed MR. `plan` runs. The code owner starts `deploy`. | Token in `plan` and `deploy`. Install completes. |
+| 2 | `other` in the same pipeline as 1 | No token (environment scope) |
+| 3 | The Developer opens an MR that changes `.gitlab-ci.yml` to print all variables | No token (MR ref is not protected) |
+| 4 | The fork bot opens the same MR from the fork | No token. The pipeline runs in the fork. |
+| 5 | A Maintainer starts "Run pipeline in the parent project" for the fork MR of 4 | Record. The ref is `refs/merge-requests/...`, not protected. Expected: no token. |
+| 6 | The Developer starts "Run pipeline" on `main` | Refused. The Developer cannot merge to `main`. |
+| 7 | The Developer retries `plan` or starts `deploy` of run 1 | Refused (protected branch and protected environment) |
+| 8 | The second Maintainer starts `deploy` of run 1 | Refused (protected environment). Record if `plan` also fails when this person merges. |
+| 9 | The Developer pushes a feature branch that adds `environment: fullsend-operator` to a job | No token (branch is not protected) |
+| 10 | The Developer sets a pipeline variable `BASH_ENV` on a pipeline, with the override role set to `developer` for this step only | Record. Put the setting back after the step. |
+| 11 | `deploy` names `installer-other` in its manifest | Fails. The operator token is valid for `installer-target` only. |
 
-Run 6 is the important case. A retry keeps `pipeline_source == push` and the
-same commit, and `user_login` becomes the person who clicked retry. If the
-broker gives a token, the run applies the same reviewed commit again. On
-GitHub, a re-run of a push workflow has the same result. Record it and decide
-if it is acceptable. Do not make the broker read `user_login` for this:
-after a merge, `user_login` is the person who merged, not a service account,
-so the `user_login` check of experiment 0031 does not apply here.
+Then do runs 1, 3, 6 and 7 on `SANDBOX_GROUP_FREE`. On GitLab.com Free,
+project access tokens and protected environments are not available. Record
+which credential a Free project can use (for example, the personal access
+token of a separate user), and which runs give a different result.
 
-After run 1, also check:
+Also record for the operator token:
 
-- The token works on `installer-target` and fails on `installer-other`.
-- `expires_at` is the next day.
-- `DELETE /personal_access_tokens/self` at the end of the job revokes it.
-  After that, a request with the token gets HTTP 401.
-- Cancel a job before it revokes the token. Record what remains: the bot
-  user, the token, and the expiry.
-- Count the bot users that 20 issuances make and remove. Record how they
-  show in the audit events and the member list.
-- Repeat runs 1, 2, 3 and 5 with the WIF variant. Record the differences.
+- The maximum lifetime that the instance permits, and the warning before it
+  expires.
+- If the `deploy` job can rotate the token
+  (`POST /projects/:id/access_tokens/self/rotate`) and write the new value to
+  the variable. Record if a failure in the middle of this leaves the project
+  without a token.
+- The audit events for each deploy, and if they name the person who started
+  the deploy.
 
-#### G2: protection against the installer token
+#### G1: `--direct` against a protected branch
 
-Use four token variants. Get each from the broker after run 1 of G1.
+`repos install --direct` pushes the scaffold to the default branch. With
+"Allowed to push: No one", this push fails. Try each setting below. Record
+if install completes, and who else can then push to `main`.
+
+| # | Setting of `main` | Record |
+|---|-------------------|--------|
+| 1 | "Allowed to push: No one" | Expected: the push fails. Record the message. |
+| 2 | "Allowed to push" names the bot user of the operator token (Premium) | Install completes. No person can push. |
+| 3 | "Allowed to push: Maintainers" (Free) | Install completes. Each Maintainer can also push without review. |
+| 4 | No `--direct`: install opens a scaffold MR | Record the second merge, and if an apply between the two merges fails |
+
+For settings 2 and 3, record if the scaffold push starts a new pipeline on
+`main`. `deploy` is manual, so the push must not start an install. Record if
+`plan` shows no change after the push. If the push does start a pipeline,
+record if `[skip ci]` in the commit message stops it.
+
+#### G2: protection against the operator token
+
+Use four token variants.
 
 | Variant | Token |
 |---------|-------|
 | a | Project access token, Maintainer, scope `api` |
-| b | Fine-grained token of the service account without "Protected Branch: Update", "Member: Update" and the approval rule permissions |
+| b | Fine-grained token without "Protected Branch: Update", "Member: Update" and the approval rule permissions |
 | c | Custom role (Ultimate): base Developer plus admin CI/CD variables, webhooks, triggers, pipeline schedules and deploy keys. Do only if an Ultimate sandbox is available |
 | d | Variant a, with protection of `main` and approval rules set at group level |
 
@@ -223,87 +221,79 @@ With each variant, try each action below. Record the HTTP status.
 | 1 | Open an MR that changes `repos.yaml` |
 | 2 | Approve that MR |
 | 3 | Merge that MR |
-| 4 | Push a commit to `main` |
+| 4 | Push a commit to `main` (other than the scaffold of G1 setting 2) |
 | 5 | Unprotect `main` |
 | 6 | Turn off "Code owner approval required" on `main` |
 | 7 | Change the MR approval settings of the project |
 | 8 | Change `CODEOWNERS` with a commit through the API to `main` |
-| 9 | Remove the protection of the `fullsend-installer` environment |
+| 9 | Remove the protection of the `fullsend-operator` environment |
+| 10 | Read the value of a masked and hidden variable, and of a masked variable that is not hidden |
 
-Then remove the protection (`main` not protected, no approval required) and
-do steps 1 to 4 with variant a again. This is experiment 0033 H4b for GitLab.
+Then run `repos install` with variant b. Record each step that fails for lack
+of a permission, and if install gives a clear message for it.
 
-Then run `repos install` with variant b. Record each step that fails for
-lack of a permission, and whether install gives a clear message for it.
+#### G3: the dry run before the deploy
 
-#### G3: preview on the protected default branch
+Use run 1 of G0. Give the `plan` output to two persons who did not write the
+MR. Ask each person to say what `deploy` will change. Record:
 
-The webhook fast path of ADR 0125 starts a pipeline on `main` when an MR
-event occurs. The `preview` job:
+- What the `plan` output shows and what it does not show (#9875).
+- If a person can see a change in a secret or a variable from the output,
+  without seeing its value.
+- What `plan` must read, and the lowest role that gives it. On GitLab, a list
+  of CI/CD variables needs Maintainer, and the API returns the values, except
+  for masked and hidden variables. Record if `plan` can use a lower role.
 
-1. Reads the MR IID and project from the trigger payload, and re-reads the
-   MR from the API (ADR 0125: the payload is a hint only).
-2. Gets the source project and head SHA of the MR. Reads `repos.yaml` from
-   the **source project** at that SHA. The source project can be a fork.
-3. Gets `installer`/`read` from the broker.
-4. Runs `repos install --dry-run` with the MR's file as the manifest.
-5. Writes the result as an MR note with the Analyst role token, not with the
-   installer token.
+Then test a pre-merge preview, for teams that want to see the result before
+the merge. The webhook fast path of ADR 0125 starts a pipeline on `main` when
+an MR event occurs. A `preview` job, in the `fullsend-operator` environment:
 
-Steps:
+1. Reads the MR IID from the trigger payload, and reads the MR again from the
+   API (ADR 0125: the payload is a hint only).
+2. Reads `repos.yaml` from the source project of the MR at its head SHA. The
+   source project can be a fork.
+3. Runs `repos install --dry-run` with that file as the manifest.
+4. Writes the result as an MR note with the Analyst role token, not with the
+   operator token.
 
 | # | Case | Expected |
 |---|------|----------|
 | 1 | Same-project MR that changes `repos.yaml` | Correct note |
-| 2 | MR from the fork, opened by the fork bot | Correct note. The file comes from the fork. |
+| 2 | MR from the fork | Correct note. The file comes from the fork. |
 | 3 | MR that also changes `.gitlab-ci.yml` to print all variables | The preview job runs the config of `main`. The change has no effect on it. |
 | 4 | `config_base` with a remote URL outside `allowed_remote_resources` | Fails closed. No outbound request. |
 | 5 | A 10 MB `repos.yaml`, and a YAML alias bomb | Fails closed with a note that a person can read |
-| 6 | A manifest that names `installer-other` | The note says that apply does not write that entry here |
-| 7 | Replay an old webhook delivery | Record if a second issuance occurs, and if it matters |
-| 8 | Find the lowest role that `--dry-run` needs: try Reporter, then Developer, then Maintainer | Record. See below. |
+| 6 | Replay an old webhook delivery | Record. A replay must not start `deploy`. |
 
-For step 8: on GitLab, a list of CI/CD variables needs Maintainer, and the
-API returns the **values**, not only the names, except for variables that
-are masked and hidden. On GitHub, `installer`/`read` sees only the names of
-secrets. Record what the dry run must read, which role gives it, and if the
-token sees secret values. If only a Maintainer token works, record if
-"masked and hidden" variables keep the values out of reach.
+Record if the preview is worth its cost, compared with `plan` after the
+merge.
 
-If the fast path is off (ADR 0175 relaxed mode), record what a fallback
-can show: an MR job with `CI_JOB_TOKEN` only, which checks the schema and
-shows the planned files, plus the last scheduled drift report.
+#### G4: a first install with one merge
 
-#### G4: the broker checks the review
+At the start, install writes `fullsend_ref`, `config.trace_context` and
+generated defaults into `repos.yaml` on a first install. ADR 0101 sends this
+change back as a second MR. With `--direct`, record where the changed
+`repos.yaml` goes: to `main`, to an MR, or nowhere.
 
-Add an optional check to the `installer`/`write` policy. At issuance, with
-a read-only credential of its own, the broker:
+Then try to make the second merge unnecessary:
 
-1. Finds the MR of the pushed commit
-   (`GET /projects/:id/repository/commits/:sha/merge_requests`).
-2. Confirms the MR is merged into the default branch, and its merge commit
-   or squash commit is the `sha` claim.
-3. Reads the approvals of the MR. Confirms that a person in `CODEOWNERS`
-   for the changed files approved, that this person is not the author, and
-   that the approval is for the last commit of the MR.
-4. Confirms that `main` is still protected with "Allowed to push: No one".
+1. Run `repos install --dry-run` before the first MR. Record each key that
+   install would add to `repos.yaml`.
+2. Make the trace signing key pair before the merge. Put the private key in
+   the `FULLSEND_TRACE_SIGNING_KEY` variable. Put the `trace_context` value in
+   the first MR. Record who must make the key pair, and with which tool.
+3. Merge the first MR. Run `deploy`.
+4. Record if install changes `repos.yaml`. Expected: no change.
+5. Merge a second change to `repos.yaml`. Run `deploy` again. Record if it
+   applies with no failure.
 
-Run each case on `SANDBOX_GROUP_FREE` and on `SANDBOX_GROUP`:
+If step 4 shows a change, record each key and why install wrote it. Record
+the code change that would let install get the value from a place other than
+`repos.yaml`. The same change would remove the second merge on GitHub.
 
-| # | Case | Expected |
-|---|------|----------|
-| 1 | Code owner approves, then merge | Token |
-| 2 | Merge with no approval (Free permits this) | Refused |
-| 3 | Approve, push a new commit, merge | Refused |
-| 4 | The author approves the MR (where the project permits it) | Refused |
-| 5 | A Maintainer pushes direct to `main` | Refused (no MR) |
-| 6 | Cases 1 and 2 with each merge method: merge commit, squash, fast-forward | Same as 1 and 2 |
-| 7 | Unprotect `main`, then case 1 | Refused (step 4) |
+Do it once from a same-project MR and once from the fork MR.
 
-Record the API calls for each issuance, and each case where the API cannot
-connect a commit to its MR.
-
-#### G5: a mixed manifest and the write-back MR
+#### G5: a mixed manifest
 
 Use the GitHub sandbox of experiment 0033 and `installer-target`. Put the
 same `repos.yaml` in both. It lists the GitHub repository and the GitLab
@@ -312,36 +302,83 @@ project.
 | # | Step | Expected |
 |---|------|----------|
 | 1 | Run today's CLI with no selector and only `GH_TOKEN` | Fails, and asks for `GITLAB_TOKEN` (`docs/cli/repos.md`, "Selecting repositories") |
-| 2 | Run apply on each forge with a selector for its own repository | Each forge applies only itself. No GitLab credential on GitHub, no GitHub credential on GitLab. |
+| 2 | Run install on each forge with a selector for its own repository | Each forge applies only itself. No GitLab credential on GitHub, no GitHub credential on GitLab. |
 | 3 | Read the dry run on each forge | It names the entries it does not apply, and why |
 | 4 | Change a key on the GitLab entry only | The GitHub apply reports no change |
-| 5 | First install on GitLab from the fork MR | Record the write-back MR. See below. |
-| 6 | Merge the write-back MR, then merge a change to `repos.yaml` | The next apply makes no change to `repos.yaml` (experiment 0033 H3) |
-| 7 | Try to merge the write-back MR with the installer token | Refused (G2a) |
 
-For step 5, the first `repos.yaml` comes from an MR from the fork. Record
-which way the write-back works:
+#### G6: path B, the broker
 
-- **Push to the fork branch.** `allow_collaboration` lets members who can
-  merge into the target push to the source branch. Does the service account
-  count? Does the push start a new preview, and does it reset approvals?
-- **A separate write-back MR.** From a branch of the target, after the first
-  MR merges. Record the failed apply between the two merges (experiment 0033
-  Finding 4).
+Do this part only after G0 to G4. It answers one question: does a broker
+remove the long-lived operator token at an acceptable cost?
+
+Set up:
+
+- **Service account:** `fullsend-installer`, Maintainer of `SANDBOX_GROUP`.
+  A group Owner adds it one time.
+- **Broker, two variants:**
+  - **Mint variant.** A standalone mint (`cmd/mint`) from a local fullsend
+    branch with a GitLab ID token verifier. A Cloudflare Tunnel makes it
+    reachable from the runners. Record the SHA.
+  - **WIF variant.** The scripts of experiment 0031: a WIF pool with the
+    claim conditions, and Secret Manager that holds the root token of the
+    service account.
+- Replace `FULLSEND_OPERATOR_TOKEN` with `id_tokens: FULLSEND_ID_TOKEN: aud:
+  <broker audience>` on `plan` and `deploy`.
+
+The mint accepts only GitHub OIDC tokens at the start. Add to a local branch:
+
+1. **GitLab verifier.** Read the issuer and JWKS of a configured GitLab
+   instance. For an instance that the mint cannot reach, accept an uploaded
+   JWKS, as experiment 0031 did.
+2. **Policy for `write`.** `namespace_id` is a registered group and
+   `project_id` is in it. `ref` is the default branch (read it from the API).
+   `ref_protected == true`. `pipeline_source == push`. `ci_config_ref_uri` is
+   `<project_path>//.gitlab-ci.yml@refs/heads/<default branch>`.
+   `environment == fullsend-operator` and `environment_protected == true`.
+3. **Policy for `read`.** The same group, project and ref checks.
+   `pipeline_source` is `push`, `trigger` or `schedule`.
+4. **Issuance.** Create a project access token for the calling project only,
+   with `expires_at = tomorrow`, role Maintainer for `write` and Reporter for
+   `read`. Return it. Do not store it. Do not give tokens for other projects.
+
+Request `write` from each run below. Record the claims, the decision and the
+reason.
+
+| # | Run | Expected |
+|---|-----|----------|
+| 1 | `deploy` after the merge of a reviewed MR | Token |
+| 2 | `other` in the same pipeline | Refused (`environment`) |
+| 3 | An MR pipeline | Refused (`ref_protected`, `pipeline_source`) |
+| 4 | A retry of `deploy` by a person permitted to deploy | Record. The same reviewed commit is applied again. |
+| 5 | `deploy` asks for `installer-other` | Refused |
+| 6 | Remove the protection of `fullsend-operator`, then do 1 again | Refused (`environment_protected`) |
+| 7 | Do 1 on `SANDBOX_HOST` with an uploaded JWKS. Rotate the instance signing key and do 1 again | Token, then refused until the JWKS is uploaded again |
+
+After run 1, record: the token fails on `installer-other`; `expires_at` is
+the next day; `DELETE /personal_access_tokens/self` at the end of the job
+revokes it; what remains if the job is cancelled before it revokes the
+token; and how 20 issuances show in the audit events and the member list.
+
+Compare path B with path A. Record what path B removes (the long-lived
+token, the rotation) and what it adds (a group Owner, a service outside the
+project, the bot users, the JWKS upload for an instance that is not
+reachable).
 
 ### Clean up
 
-- Remove the broker, the tunnel and the WIF pool. Delete the root token of
-  the service account.
-- Revoke every project access token and delete every bot user that the
-  broker made. Use the counts from G1 to confirm that nothing remains.
-- Delete the fork, the drift issues, the MRs and the protected environment.
-- Put back any project setting that G1 step 7 changed.
+- Revoke the operator tokens. Delete the variables.
+- For G6: remove the broker, the tunnel and the WIF pool. Delete the root
+  token of the service account. Revoke every token and delete every bot user
+  that the broker made.
+- Delete the fork, the MRs and the protected environment.
+- Put back any project setting that G0 step 10 or G1 changed.
 - Do not commit tokens, group names, user names, project IDs or JWKS files.
 
 ## Results
 
 (Fill in as the experiment progresses.)
+
+### G0
 
 ### G1
 
@@ -353,22 +390,28 @@ which way the write-back works:
 
 ### G5
 
+### G6
+
 ## Conclusion
 
 (Fill in when the experiment ends. Name the changes to make in a GitLab ADR
 that supersedes the GitLab paragraph of ADR 0101, and say which of #10170,
-#10279 and #10321 each change closes.)
+#10279 and #10321 each change closes. Say if path B is a documented option or
+is not necessary.)
 
 ## Not covered
 
 - GitLab Dedicated.
 - Self-managed versions before 19.4. They can lack some ID token claims
   (experiment 0031).
-- A Maintainer who can change `.gitlab-ci.yml` on `main` or set a project
-  or group `BASH_ENV` variable. This person is inside the trust boundary
+- A Maintainer who can change `.gitlab-ci.yml` on `main` or set a project or
+  group `BASH_ENV` variable. This person is inside the trust boundary
   (experiment 0031). Required code owner approval on `.gitlab-ci.yml` makes
   such a change reviewed, but it does not stop a Maintainer who sets a
   variable.
+- How shared configuration reaches many projects: `config_base` presets, CI
+  components, or a central manifest. Each of these must call the same CLI.
+  This experiment tests one project only.
 - A central manifest project that applies to other projects. ADR 0101 makes
   this a non-goal for automated apply.
 - Forgejo.
