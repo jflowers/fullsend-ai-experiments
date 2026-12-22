@@ -48,8 +48,10 @@ Maintainer role, in a protected, masked variable. Three open issues block it:
 - The role-credential registry provisions only Developer tokens
   (`internal/repos/gitlab_service_accounts.go`), so it cannot make the
   Maintainer token (#10279, #10321).
-- A first install needs a second merge, the write-back MR (ADR 0101,
-  experiment 0033 Finding 4).
+
+On GitHub, a first install also needs a second merge, the write-back pull
+request (ADR 0101, experiment 0033 Finding 4). The code shows that GitLab can
+do without it. G4 tests this.
 
 ### Main design: path A, in the project
 
@@ -88,7 +90,7 @@ long-lived token in its projects.
 | G2a | With a protected default branch and required code owner approval, the operator token cannot merge an MR without review. | |
 | G2b | A Maintainer token can remove the protection that stops it. A narrower token (fine-grained token, custom role, or protection at group level) cannot, and install still completes. | |
 | G3 | The post-merge dry run shows enough to approve the deploy. A pre-merge preview on the default branch (ADR 0125 fast path) adds value for an MR from a fork, and runs no MR code with a credential. | |
-| G4 | A first install needs one merge only when the first MR declares `fullsend_ref`, `config.trace_context` and the generated defaults, and the trace signing key exists before the merge. | |
+| G4 | On GitLab, a first install needs one merge only when the first MR declares `gitlab.fullsend_ref` and a tracker or a preset. Install then does not change `repos.yaml`. | |
 | G5 | With one `repos.yaml` that lists GitHub and GitLab entries, each forge applies only its own repository. | |
 | G6 | On path B, a broker that checks GitLab ID token claims gives a token only to the `deploy` job of the calling project, and only after a merge to the default branch. | |
 
@@ -270,28 +272,48 @@ merge.
 
 #### G4: a first install with one merge
 
-At the start, install writes `fullsend_ref`, `config.trace_context` and
-generated defaults into `repos.yaml` on a first install. ADR 0101 sends this
-change back as a second MR. With `--direct`, record where the changed
-`repos.yaml` goes: to `main`, to an MR, or nowhere.
+On GitHub, a first install writes `config.trace_context` into `repos.yaml`,
+and ADR 0101 sends this change back as a second pull request. The fullsend
+code (`main` at 59c83123c, 2026-12-22) shows that GitLab is different. No run
+has confirmed this. `repos install` can change `repos.yaml` in four places:
 
-Then try to make the second merge unnecessary:
+| Change | On GitLab | How the first MR prevents it |
+|--------|-----------|------------------------------|
+| `config.trace_context`, for the trace signing key (ADR 0154) | No. Install makes this key on GitHub only. | Not necessary |
+| The default tracker, `tracker.gitlab.allowed_targets` | Yes, on a first install with no tracker and no preset | Declare a tracker (for example `allowed_targets: {}`) or a preset |
+| `gitlab.fullsend_ref` | Yes, after an install, when the value at the top of the `gitlab` section is empty | Declare it there. A value on a repository entry is not sufficient. |
+| Conversion of the old tracker format | Yes, when the manifest uses the old format | Use the `tracker` mapping |
 
-1. Run `repos install --dry-run` before the first MR. Record each key that
-   install would add to `repos.yaml`.
-2. Make the trace signing key pair before the merge. Put the private key in
-   the `FULLSEND_TRACE_SIGNING_KEY` variable. Put the `trace_context` value in
-   the first MR. Record who must make the key pair, and with which tool.
-3. Merge the first MR. Run `deploy`.
-4. Record if install changes `repos.yaml`. Expected: no change.
-5. Merge a second change to `repos.yaml`. Run `deploy` again. Record if it
-   applies with no failure.
+In the `deploy` job, remove the write permission from the file before install
+(`chmod a-w repos.yaml`). If a tracker default is missing, install must then
+stop before it writes to GitLab, and name the edit. Without this step, install
+changes only the copy in the job, and the change is lost when the job ends.
 
-If step 4 shows a change, record each key and why install wrote it. Record
-the code change that would let install get the value from a place other than
-`repos.yaml`. The same change would remove the second merge on GitHub.
+Use a new project with no fullsend installation for each case. Record the
+exit code, the messages, `manifest_edits` in the `--json` output, and
+`git diff repos.yaml` after install.
 
-Do it once from a same-project MR and once from the fork MR.
+| # | First MR | Expected |
+|---|----------|----------|
+| 1 | Declares `gitlab.fullsend_ref` and a tracker. File is read-only. | Install completes. No change to `repos.yaml`. |
+| 2 | Same as 1, from the fork | Same as 1 |
+| 3 | No tracker and no preset. File is read-only. | Install stops before it writes to GitLab. The message names the edit. |
+| 4 | Same as 3, but the file is writable | Install completes and changes the copy in the job. Record if a later `deploy` fails, or shows drift. |
+| 5 | No `gitlab.fullsend_ref`. File is read-only. | Record. In the code, a failure to write this value is only a warning. |
+| 6 | A preset (`config`) and no tracker. File is read-only. | Install completes. No change to `repos.yaml`. |
+
+For cases 3 and 4, record if `plan` already shows the edit, so that a person
+sees it before the deploy. For case 5, `plan` cannot show it, because install
+writes the value only after a real install.
+
+After case 1, merge a second change to `repos.yaml` and run `deploy` again.
+Expected: it applies, with no failure between the two merges.
+
+If fullsend adds trace signing keys to GitLab, a first install must record
+`trace_context` there also, and G4 is no longer true. Record this as a
+condition in the conclusion. A change that keeps `trace_context` out of
+`repos.yaml`, or makes the key before the merge, would prevent it, and would
+also remove the second merge on GitHub.
 
 #### G5: a mixed manifest
 
